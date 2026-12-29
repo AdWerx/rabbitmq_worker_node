@@ -27,6 +27,10 @@ await new Worker()
   .start(controller.signal);
 ```
 
+### Stopping
+
+Aborting the signal stops new deliveries, waits for jobs in progress, and closes the worker's channel. The worker then closes its connection if no other channel is open on it, including a connection that you created and shared between workers. Don't call `close()` on that connection yourself after the worker stops, because amqplib rejects closing a connection twice.
+
 ## Configuration
 
 ### `.from(exchangeName: string)`

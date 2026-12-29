@@ -124,4 +124,92 @@ describe("Stopping", () => {
     expect(chan.close).toHaveBeenCalled();
     expect(conn.close).toHaveBeenCalled();
   });
+
+  test("closes a shared connection once when workers stop together", async () => {
+    const TestWorker = class extends Worker {};
+    const conn = await amqp.connect();
+    const ac = new AbortController();
+    const workers = ["a", "b", "c"].map((name) =>
+      new TestWorker()
+        .from(name)
+        .toConnect(() => conn)
+        .perform(() => {})
+    );
+    for (const worker of workers) await worker.start(ac.signal);
+
+    ac.abort();
+    await Promise.all(workers.map((worker) => worker.stopping));
+
+    expect(conn.close).toHaveBeenCalledTimes(1);
+  });
+
+  test("stops when the connection is already closed", async () => {
+    const TestWorker = class extends Worker {};
+    const conn = await amqp.connect();
+    const worker = new TestWorker()
+      .from("events")
+      .toConnect(() => conn)
+      .perform(() => {});
+    const ac = new AbortController();
+
+    await worker.start(ac.signal);
+    await conn.close();
+    ac.abort();
+
+    await expect(worker.stopping).resolves.toBe(true);
+    expect(conn.close).toHaveBeenCalledTimes(1);
+  });
+
+  test("closes a connection that opens after the abort", async () => {
+    const TestWorker = class extends Worker {};
+    const conn = await amqp.connect();
+    const onError = jest.fn();
+    const worker = new TestWorker()
+      .from("events")
+      .toConnect(async () => {
+        await sleep(20);
+        return conn;
+      })
+      .perform(() => {})
+      .on("error", onError);
+    const ac = new AbortController();
+
+    const starting = worker.start(ac.signal);
+    ac.abort();
+    await starting;
+    await worker.stopping;
+
+    expect(conn.close).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  test("closes a connection that reopens after the abort", async () => {
+    const TestWorker = class extends Worker {};
+    const first = await amqp.connect();
+    const second = await amqp.connect();
+    const connect = jest
+      .fn<() => Promise<typeof first>>()
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(async () => {
+        await sleep(50);
+        return second;
+      });
+    const worker = new TestWorker()
+      .from("events")
+      .toConnect(connect)
+      .perform(() => {})
+      .on("error", () => {});
+    const ac = new AbortController();
+
+    await worker.start(ac.signal);
+    const chan = first.channels[1];
+    first.emit("close", new Error("connection lost"));
+    chan.emit("close");
+    await sleep(20);
+    expect(connect).toHaveBeenCalledTimes(2);
+    ac.abort();
+    await worker.stopping;
+
+    expect(second.close).toHaveBeenCalledTimes(1);
+  });
 });
