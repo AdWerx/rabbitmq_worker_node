@@ -9,6 +9,9 @@ import Debug from "debug";
 
 const debug = Debug("worker:session");
 const noop = async () => {};
+// Connections that are closing or closed. Shared by all sessions, because
+// amqplib rejects a second close() and workers may share a connection.
+const closed = new WeakSet<AmqpConnection>();
 
 export interface ConnectionFactoryFunction {
   (...args: any[]): Promise<AmqpConnection> | AmqpConnection;
@@ -19,6 +22,7 @@ export class Session extends EventEmitter {
   limit: LimitFunction;
   #restarts: number = 0;
   #cancel: () => Promise<void> = noop;
+  #setup?: Promise<void>;
   conn?: AmqpConnection;
   chan?: AmqpChannel;
 
@@ -39,7 +43,9 @@ export class Session extends EventEmitter {
       if (!("createChannel" in this.conn)) {
         throw new Error("must provide instance of amqplib.Connection");
       }
-      this.conn.once("close", (err: unknown) => {
+      const conn = this.conn;
+      conn.once("close", (err: unknown) => {
+        closed.add(conn);
         debug("connection.close");
         if (!(err instanceof Error)) return;
         this.worker.emit("error", err);
@@ -70,7 +76,23 @@ export class Session extends EventEmitter {
     return this.chan;
   }
 
-  async assert() {
+  /**
+   * Remembers setup in progress so that cancel() can wait for it. Otherwise a
+   * connection still being opened would outlive the worker.
+   */
+  #track(setup: Promise<void>): Promise<void> {
+    const settled = setup.catch(noop).then(() => {
+      if (this.#setup === settled) this.#setup = undefined;
+    });
+    this.#setup = settled;
+    return setup;
+  }
+
+  assert(): Promise<void> {
+    return this.#track(this.#assert());
+  }
+
+  async #assert() {
     const channel = await this.connect();
     await Promise.all([
       this.worker._exchange.assert(channel),
@@ -94,7 +116,7 @@ export class Session extends EventEmitter {
         this.worker._bindArgs
       ),
     ]);
-    channel.prefetch(this.worker.options.concurrency);
+    await channel.prefetch(this.worker.options.concurrency);
   }
 
   get activeCount(): number {
@@ -116,6 +138,7 @@ export class Session extends EventEmitter {
       if (signal.aborted) return;
 
       const channel = await this.connect();
+      if (signal.aborted) return;
 
       once(channel, "close", { signal })
         .then(async () => {
@@ -132,7 +155,7 @@ export class Session extends EventEmitter {
           debug(`channel lost. backoff=${restartDelay / 1000}s`);
           await sleep(restartDelay);
           if (signal.aborted) return;
-          keepConsuming();
+          this.#track(keepConsuming());
         })
         .catch((err) => {
           if (err.code === "ABORT_ERR") return;
@@ -177,7 +200,7 @@ export class Session extends EventEmitter {
       }
     };
 
-    return keepConsuming();
+    return this.#track(keepConsuming());
   }
 
   /**
@@ -185,6 +208,7 @@ export class Session extends EventEmitter {
    * rejects the cancel.
    */
   async cancel() {
+    if (this.#setup) await this.#setup;
     const cancel = this.#cancel;
     this.#cancel = noop;
     try {
@@ -200,7 +224,8 @@ export class Session extends EventEmitter {
     if (this.chan) await this.chan.close();
     // channel 0 is always open: it belongs to the connection itself
     const open = this.conn?.connection.channels?.filter((itself) => itself);
-    if (this.conn && open?.length === 1) {
+    if (this.conn && open?.length === 1 && !closed.has(this.conn)) {
+      closed.add(this.conn);
       this.worker.log("autoclosing connection");
       await this.conn.close();
     }

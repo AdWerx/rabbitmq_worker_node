@@ -69,6 +69,7 @@ export default {
         });
       });
     };
+    let connectionClosed = false;
     const connection: MockConnection = Object.assign(new EventEmitter(), {
       channels,
       push,
@@ -125,7 +126,8 @@ export default {
           }),
           close: jest.fn<AmqpChannel["close"]>(async () => {
             closed = true;
-            channels.splice(channels.indexOf(channel), 1);
+            const index = channels.indexOf(channel);
+            if (index !== -1) channels.splice(index, 1);
             channel.emit("close");
           }),
           connection,
@@ -134,8 +136,12 @@ export default {
         return channel;
       }),
       close: jest.fn<AmqpConnection["close"]>(async () => {
-        channels.forEach((chan) => chan.emit("close"));
-        while (channels.length) {
+        // amqplib rejects a second close
+        if (connectionClosed) throw new Error("Connection closing");
+        connectionClosed = true;
+        // amqplib keeps channel 0 in the list after the connection closes
+        channels.slice(1).forEach((chan) => chan.emit("close"));
+        while (channels.length > 1) {
           const chan = channels.pop();
           chan!.close();
         }

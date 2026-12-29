@@ -228,7 +228,13 @@ export class Worker extends EventEmitter {
       { once: true }
     );
 
-    await session.assert();
+    try {
+      await session.assert();
+    } catch (e) {
+      if (!signal.aborted) throw e;
+      this.log("stopped during startup:", e);
+    }
+    if (signal.aborted) return this;
 
     try {
       await session.consume(signal);
