@@ -1,6 +1,6 @@
 {
-  "name": "rabbitmq_worker_node",
-  "version": "1.0.0",
+  "name": "@adwerx/rabbitmq-worker",
+  "version": "1.1.0",
   "description": "",
   "type": "module",
   "exports": {

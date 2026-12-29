@@ -13,6 +13,7 @@ interface ConsumeFunction {
 }
 
 interface MockConnection extends AmqpConnection {
+  channels: AmqpChannel[];
   push(queue: string, data: Buffer): Promise<any>;
 }
 
@@ -72,6 +73,7 @@ export default {
       channels,
       push,
       createChannel: jest.fn<AmqpConnection["createChannel"]>(async () => {
+        let closed = false;
         const channel = Object.assign(new EventEmitter(), {
           ack: jest.fn<AmqpChannel["ack"]>(),
           sendToQueue: jest.fn<AmqpChannel["sendToQueue"]>(
@@ -116,8 +118,13 @@ export default {
               });
             }
           ),
-          cancel: jest.fn<AmqpChannel["cancel"]>(),
+          cancel: jest.fn<AmqpChannel["cancel"]>(async (consumerTag) => {
+            // amqplib rejects any operation on a closing or closed channel
+            if (closed) throw new Error("Channel closing");
+            return { consumerTag };
+          }),
           close: jest.fn<AmqpChannel["close"]>(async () => {
+            closed = true;
             channels.splice(channels.indexOf(channel), 1);
             channel.emit("close");
           }),
@@ -135,6 +142,8 @@ export default {
         connection.emit("close");
       }),
       connection: {
+        // amqplib tracks open channels here, not on the object from connect()
+        channels,
         stream: new Socket(),
         serverProperties: {
           host: "localhost",

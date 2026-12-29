@@ -2,8 +2,10 @@ import { describe, expect, test, jest } from "@jest/globals";
 // import amqpMock from "../__mocks__/amqplib";
 // jest.unstable_mockModule("amqplib", () => amqpMock);
 // const amqp = await import("amqplib");
+import { EventEmitter } from "node:events";
 import amqp from "../__mocks__/amqplib";
 import { Worker } from "../worker";
+import { sleep } from "..";
 
 describe("Stopping", () => {
   beforeEach(() => {
@@ -44,5 +46,82 @@ describe("Stopping", () => {
     expect(chan.close).toHaveBeenCalled();
     expect(conn.close).toHaveBeenCalled();
     expect(done).toHaveBeenCalled();
+  });
+
+  test("cancels the consumer before closing the channel when idle", async () => {
+    const TestWorker = class extends Worker {};
+    const conn = await amqp.connect();
+    const worker = new TestWorker()
+      .from("events")
+      .toConnect(() => conn)
+      .perform(() => {});
+    const ac = new AbortController();
+
+    await worker.start(ac.signal);
+    const chan = conn.channels[1];
+    const calls: string[] = [];
+    chan.once("close", () => calls.push("close"));
+    jest.spyOn(chan, "cancel").mockImplementation(async (consumerTag) => {
+      await sleep(10);
+      calls.push("cancel");
+      return { consumerTag };
+    });
+    ac.abort();
+    await worker;
+
+    expect(calls).toEqual(["cancel", "close"]);
+  });
+
+  test("closes the connection when no other channels are open", async () => {
+    const TestWorker = class extends Worker {};
+    const { channels, ...conn } = await amqp.connect();
+    const worker = new TestWorker()
+      .from("events")
+      // the object returned by amqplib has no `channels` property of its own
+      .toConnect(() => Object.assign(new EventEmitter(), conn))
+      .perform(() => {});
+    const ac = new AbortController();
+
+    await worker.start(ac.signal);
+    ac.abort();
+    await worker;
+
+    expect(conn.close).toHaveBeenCalled();
+  });
+
+  test("leaves the connection open when another channel is using it", async () => {
+    const TestWorker = class extends Worker {};
+    const conn = await amqp.connect();
+    const worker = new TestWorker()
+      .from("events")
+      .toConnect(() => conn)
+      .perform(() => {});
+    const ac = new AbortController();
+
+    await worker.start(ac.signal);
+    await conn.createChannel();
+    ac.abort();
+    await worker;
+
+    expect(conn.close).not.toHaveBeenCalled();
+  });
+
+  test("still closes when the consumer cannot be cancelled", async () => {
+    const TestWorker = class extends Worker {};
+    const conn = await amqp.connect();
+    const worker = new TestWorker()
+      .from("events")
+      .toConnect(() => conn)
+      .perform(() => {});
+    const ac = new AbortController();
+
+    await worker.start(ac.signal);
+    const chan = conn.channels[1];
+    jest.spyOn(chan, "cancel").mockRejectedValue(new Error("Channel closed"));
+    ac.abort();
+    await worker;
+
+    expect(chan.close).toHaveBeenCalled();
+    expect(conn.close).toHaveBeenCalled();
   });
 });

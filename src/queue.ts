@@ -1,4 +1,4 @@
-import { AmqpChannel } from ".";
+import type { AmqpChannel, StringIndexed } from "./index.js";
 
 export interface QueueOptions extends StringIndexed {}
 
