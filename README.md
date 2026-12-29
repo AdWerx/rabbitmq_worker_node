@@ -1,4 +1,4 @@
-# rabbitmq-worker
+# @adwerx/rabbitmq-worker
 
 This library provides a high-level API for consuming messages from a rabbitmq exchange with sidekiq-like behavior.
 
@@ -9,7 +9,7 @@ Create a worker instance and use the configuration methods to indicate the excha
 Call `start` with an `AbortSignal` to start consuming messages and use the abort signal to stop the worker.
 
 ```js
-import Worker from "rabbitmq-worker";
+import Worker from "@adwerx/rabbitmq-worker";
 import amqplib from "amqplib";
 
 Worker.connect = () => amqplib.connect(process.env.AMQP_URL);
