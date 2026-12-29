@@ -3,11 +3,12 @@ import assert from "node:assert";
 import { EventEmitter } from "node:events";
 import type { Message } from "amqplib";
 import pLimit, { LimitFunction } from "p-limit";
-import { AmqpConnection, AmqpChannel, sleep } from ".";
-import { ValidatedWorker } from "./worker";
+import { AmqpConnection, AmqpChannel, sleep } from "./index.js";
+import { ValidatedWorker } from "./worker.js";
 import Debug from "debug";
 
 const debug = Debug("worker:session");
+const noop = async () => {};
 
 export interface ConnectionFactoryFunction {
   (...args: any[]): Promise<AmqpConnection> | AmqpConnection;
@@ -17,6 +18,7 @@ export class Session extends EventEmitter {
   worker: ValidatedWorker;
   limit: LimitFunction;
   #restarts: number = 0;
+  #cancel: () => Promise<void> = noop;
   conn?: AmqpConnection;
   chan?: AmqpChannel;
 
@@ -110,13 +112,6 @@ export class Session extends EventEmitter {
   async consume(signal: AbortSignal) {
     signal.throwIfAborted();
 
-    let cancel = async () => {};
-
-    signal.addEventListener("abort", () => {
-      debug("evt abort");
-      cancel();
-    });
-
     const keepConsuming = async (): Promise<void> => {
       if (signal.aborted) return;
 
@@ -124,7 +119,7 @@ export class Session extends EventEmitter {
 
       once(channel, "close", { signal })
         .then(async () => {
-          cancel = async () => {};
+          this.#cancel = noop;
 
           const restartDelay =
             process.env.NODE_ENV === "test"
@@ -166,7 +161,7 @@ export class Session extends EventEmitter {
       };
 
       try {
-        cancel = await useConsume(channel);
+        this.#cancel = await useConsume(channel);
         this.#restarts = 0;
       } catch (e) {
         debug(`consume.error: '${(e as Error).message}'`);
@@ -185,9 +180,27 @@ export class Session extends EventEmitter {
     return keepConsuming();
   }
 
+  /**
+   * Stops deliveries. Must settle before close(), because a closing channel
+   * rejects the cancel.
+   */
+  async cancel() {
+    const cancel = this.#cancel;
+    this.#cancel = noop;
+    try {
+      debug("consume.cancel");
+      await cancel();
+    } catch (e) {
+      // the channel is already gone, and the consumer with it
+      debug(`consume.cancel.error: '${(e as Error).message}'`);
+    }
+  }
+
   async close() {
     if (this.chan) await this.chan.close();
-    if (this.conn?.channels?.filter((itself: any) => itself).length === 1) {
+    // channel 0 is always open: it belongs to the connection itself
+    const open = this.conn?.connection.channels?.filter((itself) => itself);
+    if (this.conn && open?.length === 1) {
       this.worker.log("autoclosing connection");
       await this.conn.close();
     }

@@ -1,4 +1,4 @@
-import { AmqpChannel } from ".";
+import type { AmqpChannel } from "./index.js";
 
 type ExchangeType = "topic" | "direct" | "fanout";
 
