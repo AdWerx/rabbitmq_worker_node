@@ -1,4 +1,4 @@
-# rabbitmq_worker_node
+# rabbitmq-worker
 
 This library provides a high-level API for consuming messages from a rabbitmq exchange with sidekiq-like behavior.
 
@@ -12,7 +12,7 @@ Call `start` with an `AbortSignal` to start consuming messages and use the abort
 import Worker from "rabbitmq-worker";
 import amqplib from "amqplib";
 
-Worker.toConnect(() => amqplib.connect(process.env.AMQP_URL));
+Worker.connect = () => amqplib.connect(process.env.AMQP_URL);
 
 const controller = new AbortController();
 process.once("SIGINT", () => controller.abort());
@@ -23,7 +23,7 @@ await new Worker()
     // ... do work
     // data is a *parsed* message
   })
-  .on("error", console.error(err))
+  .on("error", console.error)
   .start(controller.signal);
 ```
 
