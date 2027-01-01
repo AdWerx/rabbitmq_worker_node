@@ -1,4 +1,4 @@
-# rabbitmq-worker
+# @adwerx/rabbitmq-worker
 
 This library provides a high-level API for consuming messages from a rabbitmq exchange with sidekiq-like behavior.
 
@@ -15,10 +15,10 @@ Create a worker instance and use the configuration methods to indicate the excha
 Call `start` with an `AbortSignal` to start consuming messages and use the abort signal to stop the worker.
 
 ```js
-import Worker from "rabbitmq-worker";
+import Worker from "@adwerx/rabbitmq-worker";
 import amqplib from "amqplib";
 
-Worker.toConnect(() => amqplib.connect(process.env.AMQP_URL));
+Worker.connect = () => amqplib.connect(process.env.AMQP_URL);
 
 const controller = new AbortController();
 process.once("SIGINT", () => controller.abort());
@@ -29,9 +29,13 @@ await new Worker()
     // ... do work
     // data is a *parsed* message
   })
-  .on("error", console.error(err))
+  .on("error", console.error)
   .start(controller.signal);
 ```
+
+### Stopping
+
+Aborting the signal stops new deliveries, waits for jobs in progress, and closes the worker's channel. The worker then closes its connection if no other channel is open on it, including a connection that you created and shared between workers. Don't call `close()` on that connection yourself after the worker stops, because amqplib rejects closing a connection twice.
 
 ## Configuration
 
@@ -127,6 +131,41 @@ the message is sent to the dead queue with an expiration.
 
 When a message in the dead queue expires,
 the message is discarded.
+
+```
+    ┌───────────────────┐
+    │                   │
+    │     exchange      │
+    │                   │           ┌────────────────────────┐
+    └─────────┬─────────┘           │                        │
+              │           ┌─────────┤    requeue exchange    │
+              │           │         │                        │
+              │           │         └──────────────▲─────────┘
+           routing      retry                      │
+              │           │                     expires
+              │           │                        │
+              │           │         ┌──────────────┴─────────┐
+┌─────────────▼───────────▼─┐       │                        │
+│                           │       │  retry queue with TTL  │
+│        work queue         │       │                        │
+│                           │       └──────────────▲─────────┘
+└─────────────┬─────────────┘                      │
+              │                                    │
+              │                                   yes
+              │                                    │
+           consume                          ┌──────┴───────┐         ┌──────────────┐
+              │                             │              │         │              │
+              │                 ┌───fail────►  can retry?  ├───no────►  dead queue  │
+┌─────────────▼─────────────┐   │           │              │         │              │
+│                           │   │           └──────────────┘         └──────────────┘
+│       worker.perform      ├───┤
+│                           │   │
+└───────────────────────────┘   │           ┌──────────────┐
+                                │           │              │
+                                └──succeed──►     ack!     │
+                                            │              │
+                                            └──────────────┘
+```
 
 ## Contributing
 

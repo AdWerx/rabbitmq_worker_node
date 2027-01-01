@@ -3,10 +3,10 @@ import { EventEmitter } from "node:events";
 import type { Message } from "amqplib";
 import pLimit, { LimitFunction } from "p-limit";
 import os from "node:os";
-import { Exchange } from "./exchange";
-import { Queue } from "./queue";
-import { AmqpChannel } from ".";
-import { Session, ConnectionFactoryFunction } from "./session";
+import { Exchange } from "./exchange.js";
+import { Queue } from "./queue.js";
+import type { AmqpChannel, StringIndexed } from "./index.js";
+import { Session, ConnectionFactoryFunction } from "./session.js";
 import assert from "node:assert";
 
 const SIX_MONTHS_IN_MS = 1.577e10;
@@ -223,12 +223,18 @@ export class Worker extends EventEmitter {
             return true;
           }
         };
-        this.stopping = stop();
+        this.stopping = session.cancel().then(stop);
       },
       { once: true }
     );
 
-    await session.assert();
+    try {
+      await session.assert();
+    } catch (e) {
+      if (!signal.aborted) throw e;
+      this.log("stopped during startup:", e);
+    }
+    if (signal.aborted) return this;
 
     try {
       await session.consume(signal);

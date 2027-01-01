@@ -13,6 +13,7 @@ interface ConsumeFunction {
 }
 
 interface MockConnection extends AmqpConnection {
+  channels: AmqpChannel[];
   push(queue: string, data: Buffer): Promise<any>;
 }
 
@@ -68,10 +69,12 @@ export default {
         });
       });
     };
+    let connectionClosed = false;
     const connection: MockConnection = Object.assign(new EventEmitter(), {
       channels,
       push,
       createChannel: jest.fn<AmqpConnection["createChannel"]>(async () => {
+        let closed = false;
         const channel = Object.assign(new EventEmitter(), {
           ack: jest.fn<AmqpChannel["ack"]>(),
           sendToQueue: jest.fn<AmqpChannel["sendToQueue"]>(
@@ -116,9 +119,15 @@ export default {
               });
             }
           ),
-          cancel: jest.fn<AmqpChannel["cancel"]>(),
+          cancel: jest.fn<AmqpChannel["cancel"]>(async (consumerTag) => {
+            // amqplib rejects any operation on a closing or closed channel
+            if (closed) throw new Error("Channel closing");
+            return { consumerTag };
+          }),
           close: jest.fn<AmqpChannel["close"]>(async () => {
-            channels.splice(channels.indexOf(channel), 1);
+            closed = true;
+            const index = channels.indexOf(channel);
+            if (index !== -1) channels.splice(index, 1);
             channel.emit("close");
           }),
           connection,
@@ -127,14 +136,20 @@ export default {
         return channel;
       }),
       close: jest.fn<AmqpConnection["close"]>(async () => {
-        channels.forEach((chan) => chan.emit("close"));
-        while (channels.length) {
+        // amqplib rejects a second close
+        if (connectionClosed) throw new Error("Connection closing");
+        connectionClosed = true;
+        // amqplib keeps channel 0 in the list after the connection closes
+        channels.slice(1).forEach((chan) => chan.emit("close"));
+        while (channels.length > 1) {
           const chan = channels.pop();
           chan!.close();
         }
         connection.emit("close");
       }),
       connection: {
+        // amqplib tracks open channels here, not on the object from connect()
+        channels,
         stream: new Socket(),
         serverProperties: {
           host: "localhost",
